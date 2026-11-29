@@ -64,7 +64,9 @@ import: https://raw.githubusercontent.com/MINT-the-GAP/lia-marker/main/README.md
 @end
 
 
-@Auswertung:
+@Auswertung
+ 
+@end
 
 @ADetails
 <script modify="false" run-once style="display:inline-block">
@@ -162,12 +164,12 @@ Use **Next** or **Go to evaluation slide** to return to the evaluation. Markdown
 horizontal rules (`---`) separate content within a section; headings create
 additional LiaScript slides.
 
-`@Auswertung` intentionally has an empty inline expansion: Freeze reads its
-options directly from the authored course source. Emitting a hidden HTML block
-here triggers a LiaScript 2.5.0 parser bug that nests subsequent annotated quizzes
-inside answer labels. The empty expansion preserves `horizontal-quiz` layouts in
-both live courses and shared submissions without requiring Boardmode's live-only
-compatibility workaround. Existing submission payloads keep their answer format.
+`@Auswertung` expands to a single non-breaking space. LiaScript can show an
+empty expansion as literal text at the end of a slide. A space also avoids a
+LiaScript 2.5.0 parser bug that nests annotated quizzes following an HTML block
+inside answer labels. Freeze reads its options directly from the authored
+course source.
+Existing submission payloads keep their answer format.
 For courses without native persisted answers (including development versions
 `0.x`), the fallback also restores standard choice and free-text values into
 LiaScript's model, so a later responsive redraw keeps the submitted answers.

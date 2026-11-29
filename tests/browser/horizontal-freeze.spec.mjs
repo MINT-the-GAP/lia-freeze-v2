@@ -87,7 +87,7 @@ function nativeOnlyLink(link) {
 
 async function routeResources(page, legacy = false) {
   // A previously submitted link must also restore against the fixed template.
-  const template = legacy ? freezeTemplate.replace(/^@Auswertung:[^\r\n]*$/mu,
+  const template = legacy ? freezeTemplate.replace(/^@Auswertung\r?\n[^\S\r\n]+\r?\n@end$/mu,
     '@Auswertung\n<div data-snapshot-eval="1" style="display:none;"></div>\n@end') : freezeTemplate;
   await page.route(origin + "/dist/index.js", route => route.fulfill({ body: freezeBundle, contentType: "text/javascript; charset=utf-8", headers: cors }));
   await page.route(courseUrl + "*", route => route.fulfill({ body: course, contentType: "text/markdown; charset=utf-8", headers: cors }));

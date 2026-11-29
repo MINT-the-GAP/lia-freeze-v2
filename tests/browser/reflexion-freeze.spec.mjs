@@ -123,6 +123,43 @@ async function submit(page, multipleSections = false) {
   return { link, payload };
 }
 
+test("the submission slide hides the imported evaluation macro and retains its options", async ({ page }) => {
+  const templateUrl = origin + "/lia-freeze-v2/README.md";
+  await page.route(templateUrl, route => route.fulfill({
+    body: template + "\n\n# Freeze macros\n",
+    contentType: "text/markdown; charset=utf-8",
+  }));
+  await page.route(courseUrl + "*", route => route.fulfill({
+    body: [
+      "<!--", "version: 1.0.0", "language: de", "import: " + templateUrl, "-->",
+      "", "# Abgabe ohne Optionen", "", "@Abgabe", "", "@Auswertung",
+      "", "## Abgabe mit Optionen", "", "@Abgabe", "", "@Auswertung(F12;Tab;Time)", "",
+    ].join("\n"),
+    contentType: "text/markdown; charset=utf-8",
+  }));
+
+  const viewerUrl = origin + "/liascript/index.html?" + encodeURIComponent(courseUrl);
+  const slide = page.locator("main.lia-slide__content");
+  await page.goto(viewerUrl + "#1");
+  await expect(slide.getByRole("heading", { name: "Abgabe ohne Optionen", exact: true })).toBeVisible();
+  await expect(slide.locator("#lia-create-link")).toBeVisible();
+  await expect(slide).not.toContainText("@Auswertung", { timeout: 2000 });
+
+  await page.goto(viewerUrl + "#2");
+  await expect(slide.getByRole("heading", { name: "Abgabe mit Optionen", exact: true })).toBeVisible();
+  await expect(slide.locator("#lia-create-link")).toBeVisible();
+  await expect(slide).not.toContainText("@Auswertung", { timeout: 2000 });
+  await slide.locator("#lia-name").fill("Freeze regression");
+  await slide.locator("#lia-create-link").click();
+  const linkField = slide.locator("#lia-link");
+  await expect(linkField).not.toHaveValue("");
+  const { ev } = snapshot(await linkField.inputValue());
+  expect(ev.options).toEqual({
+    trackF12: true, trackTab: true, trackTime: true, deferFeedback: false,
+  });
+  expect(ev.slides.at(-1)).toMatchObject({ h: "#3", vt: "evaluation" });
+});
+
 test("single-section reflection returns from evaluation to every saved answer", async ({ browser, page }) => {
   const { link } = await submit(page);
   const reviewer = await browser.newContext();
