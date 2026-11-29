@@ -547,14 +547,14 @@ async function run() {
         points,
         found: offset >= 0,
         block,
-        correct: new RegExp('Correct\\s+' + number + '(?:\\.0+)?\\b', 'i').test(block),
-        wrong: /Wrong\s+0(?:\.0+)?\b/i.test(block),
-        resolved: /Resolved\s+0(?:\.0+)?\b/i.test(block),
+        correct: new RegExp('(?:Correct|Richtig)\\s+' + number + '(?:\\.0+)?\\b', 'i').test(block),
+        wrong: /(?:Wrong|Falsch)\s+0(?:\.0+)?\b/i.test(block),
+        resolved: /(?:Resolved|L\u00f6sung angezeigt)\s+0(?:\.0+)?\b/i.test(block),
         achieved: new RegExp(
-          'Achieved\\s+' + number + '(?:\\.0+)?\\s+of\\s+' + number + '(?:\\.0+)?\\b',
+          '(?:Achieved|Erreicht)\\s+' + number + '(?:\\.0+)?\\s+(?:of|von)\\s+' + number + '(?:\\.0+)?\\b',
           'i'
         ).test(block),
-        score: /Score\s+100\s*%/i.test(block),
+        score: /(?:Score|Ergebnis)\s+100\s*%/i.test(block),
       };
     });
 
@@ -604,7 +604,7 @@ async function run() {
     'Shared @ADetails declarations are incomplete: ' + JSON.stringify(shared.declarations)
   );
   assert(shared.evaluationVisible, 'Shared evaluation did not open');
-  assert(/15\s+of\s+15\s+points achieved/i.test(shared.evaluationText),
+  assert(/15\s+(?:of|von)\s+15\s+(?:points achieved|Punkten erreicht)/i.test(shared.evaluationText),
     'Evaluation does not report 15 of 15 points');
   assert(shared.tagChecks.length === 4, 'Expected four evaluation tag checks');
   for (const check of shared.tagChecks) {

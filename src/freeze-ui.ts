@@ -40,6 +40,7 @@ export type PrintReportHeaderData = {
 
 export type AssignmentDetailAwardContext = {
   getHash(): string;
+  getTaskIndex?(hash: string, root: Element, host: Element): number;
   getDefaultAward(hash: string, taskIndex: number, maximum: number): number;
   onChange(): void;
 };
@@ -924,6 +925,7 @@ export function refreshAssignmentDetails(): void {
   refreshAssignmentDetailSidecars(host, {
     award: context ? {
       getHash: () => context.getHash(),
+      getTaskIndex: context.getTaskIndex,
       getDefaultAward: (hash, taskIndex, maximum) =>
         context.getDefaultAward(hash, taskIndex, maximum),
       getValue: key => Object.prototype.hasOwnProperty.call(manualAwardValues, key)

@@ -164,7 +164,7 @@ function installPageHelpers() {
         solution: wrap?.querySelector(
           "[id^='orthography-solution-'],[id^='orthographytext-solution-']"
         ),
-        root: checkScope?.querySelector('.lia-quiz'),
+        root: checkScope?.querySelector('.lia-quiz') ?? cell?.querySelector('.lia-quiz'),
       };
     };
     const api = () => {
@@ -327,7 +327,8 @@ function installPageHelpers() {
       const ui = document.querySelector(
         '.orthography-ui[data-ortho-uid=' + escapedUid + ']'
       );
-      const root = ui?.querySelector('.orthography-check .lia-quiz') || null;
+      const root = ui?.querySelector('.orthography-check .lia-quiz')
+        ?? ui?.closest('.flex-child')?.querySelector('.lia-quiz') ?? null;
       const check = root?.querySelector('.lia-quiz__check') || null;
       const input = ui?.querySelector(
         'input[id^=orthography-input-],textarea[id^=orthographytext-input-]'
@@ -598,7 +599,7 @@ function assertEvaluation(text, label) {
   assert(normalized.includes('Orthography A')
       && normalized.includes('Orthography B'),
     label + ' misses an @ADetails tag: ' + normalized);
-  assert(/5 of 5 points achieved\./i.test(normalized),
+  assert(/(?:5 of 5 points achieved|5 von 5 Punkten erreicht)\./i.test(normalized),
     label + ' does not report 5/5: ' + normalized);
 }
 

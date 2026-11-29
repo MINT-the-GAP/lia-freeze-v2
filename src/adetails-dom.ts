@@ -1,3 +1,5 @@
+import { EXCLUDED_QUIZ_CONTAINER, QUIZ_SELECTOR, renderedQuizRoots } from "./quiz-dom";
+
 // @ADetails DOM integration.
 //
 // LiaScript owns the light-DOM children below `.lia-quiz`, in particular the
@@ -15,6 +17,7 @@ export type AssignmentDetailsSpec = {
 
 export type AssignmentDetailAwardAdapter = {
   getHash(): string;
+  getTaskIndex?(hash: string, root: Element, host: Element): number;
   getDefaultAward(hash: string, taskIndex: number, maximum: number): number;
   getValue(key: string): string | undefined;
   setValue(key: string, value: string): void;
@@ -208,50 +211,34 @@ function assignmentDetailMarkers(host: ParentNode): HTMLElement[] {
     .filter(marker => !marker.closest("#lia-freeze-bar,.lia-submit-box,#lia-print-slides"));
 }
 
-function lastQuizCheckBeforeMarker(
-  marker: Element,
-  contentHost: Element
-): HTMLButtonElement | null {
-  const localScope = marker.closest(".flex-child") ?? contentHost;
-  const pickLatest = (scope: ParentNode): HTMLButtonElement | null => {
-    const ordered = Array.from(
-      scope.querySelectorAll<HTMLElement>(
-        ".lia-quiz__check," + ADETAILS_MARKER_SELECTOR
-      )
-    );
-    const markerIndex = ordered.indexOf(marker as HTMLElement);
-    if (markerIndex < 0) return null;
-    for (let index = markerIndex - 1; index >= 0; index -= 1) {
-      const candidate = ordered[index];
-      if (!candidate.matches(".lia-quiz__check")) continue;
-      if (candidate.closest("#lia-freeze-bar,.lia-submit-box,#lia-print-slides")) continue;
-      return candidate as HTMLButtonElement;
+function quizBeforeMarker(marker: HTMLElement, contentHost: Element): Element | null {
+  const scope = marker.closest(".flex-child") ?? contentHost;
+  const ordered = Array.from(scope.querySelectorAll(
+    QUIZ_SELECTOR + "," + ADETAILS_MARKER_SELECTOR + ",hr,p"
+  ));
+  for (let index = ordered.indexOf(marker) - 1; index >= 0; index--) {
+    const candidate = ordered[index];
+    if (candidate.matches("hr," + ADETAILS_MARKER_SELECTOR)) return null;
+    if (candidate.matches("p")) {
+      if (!candidate.contains(marker) && !candidate.closest(QUIZ_SELECTOR) && candidate.textContent?.trim()) {
+        return null;
+      }
+      continue;
     }
-    return null;
-  };
-
-  // A flex marker belongs only to its own flex child. Falling back to an
-  // earlier sibling would bind a marker whose local quiz renders late to the
-  // preceding task. Markers outside flex layouts use the content host itself.
-  return pickLatest(localScope);
+    if (!candidate.closest(EXCLUDED_QUIZ_CONTAINER)) return candidate;
+  }
+  return null;
 }
 
-function taskIndexForQuiz(
-  checkButton: HTMLButtonElement,
-  contentHost: Element,
-  marker: HTMLElement,
-  markers: HTMLElement[]
-): number {
-  const roots = Array.from(contentHost.querySelectorAll<HTMLElement>(".lia-quiz"))
-    .filter(root => !root.closest(
-      "#lia-freeze-bar,.lia-submit-box,#lia-print-slides,.lia-annot-toolbar"
-    ));
-  const quizRoot = checkButton.closest<HTMLElement>(".lia-quiz");
-  const index = quizRoot ? roots.indexOf(quizRoot) : -1;
-  if (index >= 0) return index + 1;
-  const markerIndex = markers.indexOf(marker);
-  return markerIndex >= 0 ? markerIndex + 1 : 0;
+export function renderedAssignmentDetails(host: Element): Map<Element, AssignmentDetailsSpec> {
+  const details = new Map<Element, AssignmentDetailsSpec>();
+  for (const marker of assignmentDetailMarkers(host)) {
+    const root = quizBeforeMarker(marker, host);
+    if (root) details.set(root, parseAssignmentDetails(marker.getAttribute("data-adetails") || ""));
+  }
+  return details;
 }
+
 
 function cleanOwnerPart(value: string): string {
   return String(value || "")
@@ -737,20 +724,21 @@ export function refreshAssignmentDetailSidecars(
     if (!state) return;
 
     const spec = parseAssignmentDetails(marker.getAttribute("data-adetails") || "");
-    const checkButton = lastQuizCheckBeforeMarker(marker, contentHost);
+    const quizRoot = quizBeforeMarker(marker, contentHost);
     const previousQuizRoot = state.quizRoot;
-    state.quizRoot = checkButton?.closest(".lia-quiz") ?? null;
+    state.quizRoot = quizRoot;
     if (!state.quizRoot || (previousQuizRoot && previousQuizRoot !== state.quizRoot)) {
       clearTransientSidecarState(state);
     }
-    if (!checkButton || !spec.badge) {
+    if (!quizRoot || !spec.badge) {
       setPlainBadge(state, "");
       return;
     }
     renderBadge(
       state,
       spec,
-      taskIndexForQuiz(checkButton, contentHost, marker, markers),
+      options.award?.getTaskIndex?.(options.award.getHash(), quizRoot, contentHost)
+        ?? renderedQuizRoots(contentHost).indexOf(quizRoot) + 1,
       options
     );
   });
@@ -780,10 +768,7 @@ export function assignmentDetailMarkerForQuiz(
   contentHost: Element
 ): HTMLElement | null {
   const markers = assignmentDetailMarkers(contentHost);
-  return markers.find(marker => {
-    const check = lastQuizCheckBeforeMarker(marker, contentHost);
-    return check?.closest(".lia-quiz") === quizRoot;
-  }) ?? null;
+  return markers.find(marker => quizBeforeMarker(marker, contentHost) === quizRoot) ?? null;
 }
 
 function sidecarForQuiz(

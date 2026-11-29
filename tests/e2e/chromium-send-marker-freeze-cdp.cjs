@@ -508,7 +508,7 @@ function assertEvaluation(text, label) {
   const normalized = String(text || '').replace(/\s+/g, ' ').trim();
   assert(normalized.includes('Marker A') && normalized.includes('Marker B'),
     label + ' misses a Marker tag: ' + normalized);
-  assert(/5 of 5 points achieved\./i.test(normalized),
+  assert(/(?:5 of 5 points achieved|5 von 5 Punkten erreicht)\./i.test(normalized),
     label + ' does not report 5/5: ' + normalized);
 }
 

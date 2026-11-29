@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const ts = require('typescript');
 const { parseHTML } = require('linkedom');
 
-function loadTypeScriptModule(fileName) {
+function typeScriptModuleUrl(fileName) {
   const source = readFileSync(fileName, 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -14,8 +14,15 @@ function loadTypeScriptModule(fileName) {
     },
     fileName,
   }).outputText;
-  const encoded = Buffer.from(compiled, 'utf8').toString('base64');
-  return import('data:text/javascript;base64,' + encoded);
+  const withImports = compiled.replace('"./quiz-dom"', () => JSON.stringify(
+    typeScriptModuleUrl(path.join(path.dirname(fileName), 'quiz-dom.ts'))
+  ));
+  const encoded = Buffer.from(withImports, 'utf8').toString('base64');
+  return 'data:text/javascript;base64,' + encoded;
+}
+
+function loadTypeScriptModule(fileName) {
+  return import(typeScriptModuleUrl(fileName));
 }
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -572,4 +579,21 @@ test('materializes visible badge, status, and feedback in a print clone', async 
     assignmentMetadataAttributes(clone.querySelector('#quiz-one')),
     []
   );
+});
+
+test('keeps a marker unbound while its question has no rendered quiz', async () => {
+  const { renderedAssignmentDetails } = await adetailsDomPromise;
+  const { document } = parseHTML(`
+    <main>
+      <div class="lia-quiz" id="first"><button class="lia-quiz__check">Check</button></div>
+      <p class="lia-paragraph">Second question</p>
+      <p><span class="lia-assignment-details" data-adetails="7;Second"></span></p>
+    </main>
+  `);
+  const main = document.querySelector('main');
+  assert.equal(renderedAssignmentDetails(main).size, 0);
+  const second = document.createElement('div');
+  second.className = 'lia-quiz';
+  main.querySelector('p:last-child').before(second);
+  assert.equal(renderedAssignmentDetails(main).get(second).pointsValue, 7);
 });

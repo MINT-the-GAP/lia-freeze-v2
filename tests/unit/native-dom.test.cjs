@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const ts = require('typescript');
 const { parseHTML } = require('linkedom');
 
-function loadTypeScriptModule(fileName) {
+function typeScriptModuleUrl(fileName) {
   const source = readFileSync(fileName, 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -14,8 +14,15 @@ function loadTypeScriptModule(fileName) {
     },
     fileName,
   }).outputText;
-  const encoded = Buffer.from(compiled, 'utf8').toString('base64');
-  return import('data:text/javascript;base64,' + encoded);
+  const withImports = compiled.replace('"./quiz-dom"', () => JSON.stringify(
+    typeScriptModuleUrl(path.join(path.dirname(fileName), 'quiz-dom.ts'))
+  ));
+  const encoded = Buffer.from(withImports, 'utf8').toString('base64');
+  return 'data:text/javascript;base64,' + encoded;
+}
+
+function loadTypeScriptModule(fileName) {
+  return import(typeScriptModuleUrl(fileName));
 }
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -493,5 +500,58 @@ test('does not replay generic template inputs and preserves the dedicated Math b
     assert.equal(custom.value, 'custom saved value');
     assert.equal(math.value, 'x + 1');
     assert.deepEqual(events, [['math', 'input', true], ['math', 'change', true]]);
+  });
+});
+
+test('restores the addressed quiz when a preceding quiz is temporarily absent', async () => {
+  const { restoreNativeDomForSlide } = await nativeDomPromise;
+  await withNativeControls(`
+    <main><div class="lia-quiz lia-quiz-text">
+      <div class="lia-quiz__answers" aria-labelledby="lia-quiz-0-1">
+        <input class="lia-quiz__input" type="text">
+      </div>
+      <button class="lia-quiz__check">Check</button>
+    </div></main>
+  `, document => {
+    const earlier = { ...task(0, 'wrong'), addressed: true,
+      controls: [{ index: 0, type: 'text', value: 'first' }] };
+    const remaining = { ...task(1, 'correct'), addressed: true,
+      controls: [{ index: 0, type: 'text', value: 'second' }] };
+    const host = document.querySelector('main');
+    const result = restoreNativeDomForSlide({
+      version: 1, slides: { '#1': [earlier, remaining] },
+    }, '#1', host);
+    assert.deepEqual(result, { applied: 1, expected: 2 });
+    assert.equal(host.querySelector('input').value, 'second');
+    assert.ok(host.querySelector('.lia-quiz').classList.contains('solved'));
+  });
+});
+
+test('does not read or restore legacy quizzes on the outgoing LiaScript slide', async () => {
+  const { readRenderedQuizTasks } = await loadTypeScriptModule(
+    path.join(repoRoot, 'src', 'quiz-dom.ts')
+  );
+  const { restoreNativeDomForSlide } = await nativeDomPromise;
+  await withNativeControls(`
+    <div class="lia-slide__container">
+      <main class="lia-slide__content">
+        <div class="lia-quiz lia-quiz-text">
+          <input type="text" class="lia-quiz__input" value="live">
+          <button class="lia-quiz__check"></button>
+        </div>
+      </main>
+      <main hidden></main>
+    </div>
+  `, document => {
+    const host = document.querySelector('.lia-slide__content');
+    const saved = { ...task(0, 'correct'),
+      controls: [{ index: 0, type: 'text', value: 'saved' }] };
+    const fallback = { version: 1, slides: { '#1': [saved], '#2': [saved] } };
+    assert.equal(readRenderedQuizTasks(host, '#1').length, 1);
+    assert.deepEqual(readRenderedQuizTasks(host, '#2'), []);
+    assert.deepEqual(restoreNativeDomForSlide(fallback, '#2', host), { applied: 0, expected: 1 });
+    assert.equal(host.querySelector('input').value, 'live');
+    assert.deepEqual(restoreNativeDomForSlide(fallback, '#1', host), { applied: 1, expected: 1 });
+    assert.equal(host.querySelector('input').value, 'saved');
   });
 });

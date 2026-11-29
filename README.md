@@ -265,6 +265,9 @@ Place this on a dedicated intro slide. Clicking **Start Exam** starts the countd
 Place this after a quiz block to assign point values and topic tags.
 Used by `@Auswertung` to compute the total score.
 
+Freeze matches the marker to the rendered quiz in its section. This also covers quizzes emitted by custom macros.
+Surveys without a point value do not contribute to the score. A survey with an explicit point value can be scored manually.
+
 ``` markdown
 [[answer]]
 

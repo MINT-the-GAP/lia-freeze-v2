@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { pinnedViewer } from "./lia-viewer.mjs";
 
 // Hosted LiaScript registers a service worker; it must not bypass fixture routes on reload.
 test.use({ serviceWorkers: "block" });
 
 const origin = "https://raw.githubusercontent.com/freeze-regression/lia-freeze-v2/main";
 // The installed devserver uses an older parser that cannot reproduce this bug.
-const viewer = "https://liascript.github.io/course/";
+const viewerVersion = "2.5.0";
+let viewer;
 const courseUrl = origin + "/tests/browser/fixtures/horizontal-freeze.md";
 const freezeUrl = origin + "/README.md";
 const boardBase = "https://raw.githubusercontent.com/MINT-the-GAP/lia-board-mode/012f1565c41a0411f63f35b9ddf8db1ecab44847/";
@@ -38,6 +40,7 @@ let boardTemplate;
 let boardBundle;
 
 test.beforeAll(async ({ request }) => {
+  viewer = await pinnedViewer(request, viewerVersion);
   const [template, bundle] = await Promise.all([
     request.get(boardBase + "README.md"), request.get(boardBase + "dist/index.js"),
   ]);
@@ -86,6 +89,7 @@ function nativeOnlyLink(link) {
 }
 
 async function routeResources(page, legacy = false) {
+  await viewer.route(page);
   // A previously submitted link must also restore against the fixed template.
   const template = legacy ? freezeTemplate.replace(/^@Auswertung\r?\n[^\S\r\n]+\r?\n@end$/mu,
     '@Auswertung\n<div data-snapshot-eval="1" style="display:none;"></div>\n@end') : freezeTemplate;
@@ -138,9 +142,9 @@ for (const mode of ["new", "legacy DOM-only", "native-only"]) {
   test(`${mode} horizontal answers keep structure and layout in a fresh Freeze link`, async ({ browser, browserName, page }) => {
     test.skip(mode === "native-only" && browserName !== "chromium", "Native DB protocol is verified once independently of DOM fallback.");
     await routeResources(page, mode === "legacy DOM-only");
-    await page.goto(viewer + "?" + encodeURIComponent(courseUrl) + "#1");
+    await page.goto(viewer.url + "?" + encodeURIComponent(courseUrl) + "#1");
     await expect.poll(() => page.evaluate(() => window.__liaFreezeLearningStateV1__?.read().phase)).toBe("collect");
-    expect(await page.evaluate(() => window.LIA?.version)).toBe("2.5.0");
+    expect(await page.evaluate(() => window.LIA?.version)).toBe(viewerVersion);
     await layout(page, 1600);
     for (const [index, selection] of selections.entries()) {
       await page.locator("main .lia-quiz[horizontal-quiz]").nth(index).locator("input").nth(selection).check();

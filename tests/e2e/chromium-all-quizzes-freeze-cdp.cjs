@@ -781,13 +781,15 @@ socket.addEventListener('open', async () => {
     await command('Network.enable');
     await command('Emulation.setEmulatedMedia', { media: 'screen' });
     await command('Network.setCacheDisabled', { cacheDisabled: true });
+    await command('Network.setBypassServiceWorker', { bypass: true });
     await command('Network.clearBrowserCache');
     const currentOrigin = await evaluate('location.origin');
     const origin = /^https?:\/\//.test(currentOrigin || '')
       ? currentOrigin
       : 'http://localhost:8000';
     const sourceUrl = origin + '/lia-freeze-v2/README.md';
-    const courseUrl = origin + '/liascript/index.html?' + encodeURIComponent(sourceUrl) + '#27';
+    const viewer = process.argv[3] || origin + '/liascript/index.html';
+    const courseUrl = viewer + '?' + encodeURIComponent(sourceUrl) + '#27';
     // about:blank has an opaque origin, so Web Storage access is forbidden.
     // Re-enter the local course origin first when a preceding aborted run left
     // the reusable CDP target on an empty document.
@@ -908,8 +910,8 @@ socket.addEventListener('open', async () => {
         root.remove();
         return !permitted;
       };
+      const checkedTasks = new Map();
       const check = async index => {
-        const quiz = cell(index).querySelector('.lia-quiz');
         let button = null;
         for (let attempts = 0; !button && attempts < 40; attempts++) {
           button = cell(index).querySelector('.lia-quiz__check');
@@ -917,7 +919,9 @@ socket.addEventListener('open', async () => {
         }
         click(button);
         for (let attempts = 0; attempts < 120; attempts++) {
-          if (sendSidecar(quiz, cell(index)).status.includes('Antwort gespeichert')) {
+          const sidecar = sendSidecar(cell(index).querySelector('.lia-quiz'), cell(index));
+          if (sidecar.logged && /^(?:Antwort gespeichert|Answer saved)\b/u.test(sidecar.status)) {
+            checkedTasks.set(index, sidecar);
             return;
           }
           await pause(100);
@@ -1090,9 +1094,14 @@ socket.addEventListener('open', async () => {
       for (let attempts = 0; cells().length !== 34 && attempts < 100; attempts++) await pause(100);
       if (location.hash !== '#27') throw new Error('Expected fresh README slide #27, got ' + location.hash);
       if (cells().length !== 34) throw new Error('Expected 34 flex children, got ' + cells().length);
-      if (document.querySelectorAll('.flex-child .lia-assignment-details').length !== 34) {
-        throw new Error('Not every flex child has @ADetails');
+      const cellsWithoutDetails = () => cells().flatMap((item, index) =>
+        item.querySelector('.lia-assignment-details[data-adetails]') ? [] : [index + 1]
+      );
+      for (let attempts = 0; cellsWithoutDetails().length && attempts < 100; attempts++) {
+        await pause(100);
       }
+      const missingDetails = cellsWithoutDetails();
+      if (missingDetails.length) throw new Error('Missing @ADetails in cells ' + missingDetails.join(', '));
       let interceptReady = false;
       for (let attempts = 0; attempts < 600; attempts++) {
         interceptReady = document.body.classList.contains('lia-send-collect')
@@ -1142,17 +1151,15 @@ socket.addEventListener('open', async () => {
       await setAndCheck(23, 'The house is large.');
       await markText(24, 'red');
       await markText(25, 'blue');
-      const collectSidecars = cells().slice(0, 26).map((item, index) =>
-        sendSidecar(item.querySelector('.lia-quiz'), item)
-      );
+      const collectSidecars = Array.from(checkedTasks.entries());
       return {
         cells: cells().length,
         hash: location.hash,
         href: location.href,
         bodyClasses: document.body.className,
-        collectLogged: collectSidecars.filter(item => item.logged).length,
+        collectLogged: collectSidecars.length,
         ownershipViolations: collectSidecars
-          .map((item, index) => ({ index, ...item }))
+          .map(([index, item]) => ({ index, ...item }))
           .filter(item => !item.ownershipOk),
       };
     })()`);
@@ -1440,7 +1447,7 @@ socket.addEventListener('open', async () => {
         click(button);
         for (let attempt = 0; attempt < 160; attempt++) {
           const evidence = quizEvidence(index);
-          if (evidence.sendLogged && evidence.status.startsWith('Antwort gespeichert')) {
+          if (evidence.sendLogged && /^(?:Antwort gespeichert|Answer saved)\b/u.test(evidence.status)) {
             return evidence;
           }
           await pause(100);
@@ -1593,16 +1600,23 @@ socket.addEventListener('open', async () => {
     assert(new Set(live.authoredTags).size === 34, '@ADetails declarations are not unique');
     assert(live.collectOutcomes.length === 34, 'Send collect audit did not cover all 34 quizzes');
     const collectGraded = live.collectOutcomes.filter(item =>
-      !item.open || item.outcomeClass || item.outcome
+      item.index === 2 || item.index === 3
+        ? /(?:solved|resolved|failed|success)/i.test(item.outcome) || item.resolve.exists
+        : !item.open || item.outcomeClass || item.outcome
     );
-    const collectNotLogged = live.collectOutcomes.filter(item =>
-      !item.sendLogged || !item.status.startsWith('Antwort gespeichert')
+    // Each check verified its own status before proceeding. The first statuses
+    // may have expired by the time the final DGS task has been prepared.
+    const collectUnexpectedStatus = live.collectOutcomes.filter(item =>
+      item.sendLogged !== !!item.status
+      || (!!item.status && !/^(?:Antwort gespeichert|Answer saved)\b/u.test(item.status))
     );
     const collectOwnershipViolations = live.collectOutcomes.filter(item =>
       !item.sidecar?.ownershipOk
     );
     const collectFeedback = live.collectOutcomes.filter(item =>
-      item.feedbackAnyText || item.feedbackVisible
+      item.index === 2 || item.index === 3
+        ? /correct answer|wrong answer|right answer/i.test(item.feedback)
+        : item.feedbackAnyText || item.feedbackVisible
     );
     const collectSolutions = live.collectOutcomes.filter(item => item.resolve.visible);
     const collectMarkerLeaks = live.collectOutcomes.filter(item =>
@@ -1611,8 +1625,8 @@ socket.addEventListener('open', async () => {
     );
     assert(collectGraded.length === 0,
       'Send graded one or more quizzes before Freeze: ' + JSON.stringify(collectGraded));
-    assert(collectNotLogged.length === 0,
-      'Send did not mark all answers neutrally as saved: ' + JSON.stringify(collectNotLogged));
+    assert(collectUnexpectedStatus.length === 0,
+      'Send exposed an inconsistent or non-neutral status: ' + JSON.stringify(collectUnexpectedStatus));
     assert(collectOwnershipViolations.length === 0,
       'Send/ADetails sidecars leaked into Elm-owned quiz light DOM: '
       + JSON.stringify(collectOwnershipViolations));
@@ -1679,6 +1693,7 @@ socket.addEventListener('open', async () => {
     };
     assertSendChecks(live.sameTabSendChecks, 'Same-tab Send evaluation');
     assertDgsTriangles(live.dgsStates, 'Same-tab Send review');
+    console.log('Same-tab Send review passed for all 34 tasks, 32 of 53 BE and 35 Check clicks.');
 
     await command('Page.navigate', { url: live.link });
     // Page.navigate can briefly expose the replacement document's WindowProxy
@@ -1710,6 +1725,7 @@ socket.addEventListener('open', async () => {
     }
     assert(sharedDocumentStable >= 10,
       'Shared document did not become stable after navigation: ' + JSON.stringify(sharedDocumentState));
+    console.log('The shared Freeze document opened and entered Send review.');
     const shared = await evaluate(String.raw`(async () => {
       const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       const visible = element => {

@@ -1528,3 +1528,25 @@ test('renders the complete evaluation surface in German when requested', async (
   assert.match(html, /Vollbildanforderung wurde nicht abgeschlossen/);
   assert.doesNotMatch(html, /Summary of the frozen submission|Time per Slide|Not done/);
 });
+
+test('scores explicit native addresses after a remount changes the quiz order', async () => {
+  const { buildEvaluationStats, buildEvaluationStatsByTag, buildFrozenEvaluationMetadata,
+    readFrozenEvaluationMetadata, summarizeSlideTasks } = await evaluationPromise;
+  const decl = { '#1': summarizeSlideTasks([
+    { be: 2, tg: ['Second'], table: 'quiz', nativeIndex: 1 },
+    { be: 0, tg: [], table: 'survey', nativeIndex: 0 },
+    { be: 7, tg: ['First'], table: 'quiz', nativeIndex: 0 },
+  ]) };
+  const payload = buildPayload({ 0: [{ solved: 1, trial: 1 }, { solved: 0, trial: 1 }] });
+  const encoded = buildFrozenEvaluationMetadata(decl, [{ h: '#1', t: 'Course' }], '#1', {
+    trackF12: false, trackTab: false, trackTime: false, deferFeedback: false,
+  }, 1);
+  const decoded = readFrozenEvaluationMetadata(encoded).declarations;
+  assert.deepEqual(decoded['#1'].tl, decl['#1'].tl);
+  assert.deepEqual(buildEvaluationStats(payload, decoded), {
+    total: 9, correct: 7, wrong: 2, resolved: 0, notMade: 0,
+  });
+  assert.deepEqual(buildEvaluationStatsByTag(payload, decoded).map(tag => [tag.tag, tag.correct]), [
+    ['First', 7], ['Second', 0],
+  ]);
+});

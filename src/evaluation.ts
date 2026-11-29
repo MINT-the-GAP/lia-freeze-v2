@@ -35,6 +35,7 @@ export interface DeclaredTask {
   be: number;
   tg: string[];
   table: "quiz" | "survey";
+  nativeIndex?: number;
 }
 
 export interface SlideDeclaration {
@@ -43,6 +44,21 @@ export interface SlideDeclaration {
   tg: Record<string, { total: number; tasks: number }>;
   tl: DeclaredTask[];
 }
+
+export function summarizeSlideTasks(tasks: DeclaredTask[]): SlideDeclaration {
+  const tags: SlideDeclaration["tg"] = Object.create(null);
+  let total = 0;
+  for (const task of tasks) {
+    total += task.be;
+    for (const tag of task.tg) {
+      const entry = tags[tag] ?? (tags[tag] = { total: 0, tasks: 0 });
+      entry.total += task.be;
+      entry.tasks++;
+    }
+  }
+  return { tt: tasks.length, tb: total, tg: tags, tl: tasks };
+}
+
 
 // Per-slide declaration map: "#1" → SlideDeclaration
 export type EvaluationDeclarationMap = Record<string, SlideDeclaration>;
@@ -357,6 +373,7 @@ export function readFrozenEvaluationMetadata(
     }
     if (rawDeclaration.tl.length > 2_000) return null;
     const tasks: DeclaredTask[] = [];
+    const addresses = new Set<string>();
     const tagMap: Record<string, { total: number; tasks: number }> = Object.create(null);
     let total = 0;
 
@@ -373,7 +390,18 @@ export function readFrozenEvaluationMetadata(
         const tag = normalizeSpace(rawTag);
         if (tag && !tags.includes(tag)) tags.push(tag);
       }
-      tasks.push({ be, tg: tags, table: rawTask.table });
+      const nativeIndex = rawTask.nativeIndex;
+      if (nativeIndex !== undefined) {
+        if (typeof nativeIndex !== "number" || !Number.isSafeInteger(nativeIndex)
+          || nativeIndex < 0 || nativeIndex >= 2_000) return null;
+        const address = rawTask.table + ":" + nativeIndex;
+        if (addresses.has(address)) return null;
+        addresses.add(address);
+      }
+      tasks.push({
+        be, tg: tags, table: rawTask.table,
+        ...(nativeIndex !== undefined ? { nativeIndex } : {}),
+      });
       total += be;
       tags.forEach(tag => {
         if (!tagMap[tag]) tagMap[tag] = { total: 0, tasks: 0 };
@@ -536,7 +564,7 @@ function collectTasksFromSlideLines(lines: string[]): DeclaredTask[] {
   const tasks: DeclaredTask[] = [];
 
   function pushTask(table: "quiz" | "survey" = "quiz"): DeclaredTask {
-    const t: DeclaredTask = { be: 1, tg: [], table };
+    const t: DeclaredTask = { be: table === "survey" ? 0 : 1, tg: [], table };
     tasks.push(t);
     return t;
   }
@@ -813,8 +841,9 @@ function declaredTaskAllocation(
       notMade: 0,
     };
   }
+  const slot = task.nativeIndex === undefined ? nativeQuizIndex : task.nativeIndex + 1;
   const element = task.table === "quiz"
-    ? elements.find(item => item.hash === hash && item.idx === nativeQuizIndex)?.el
+    ? elements.find(item => item.hash === hash && item.idx === slot)?.el
     : undefined;
   return automaticAllocation(be, task, element);
 }

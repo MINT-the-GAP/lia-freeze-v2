@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const ts = require('typescript');
 
-function loadTypeScriptModule(fileName) {
+function typeScriptModuleUrl(fileName) {
   const source = readFileSync(fileName, 'utf8');
   const compiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -13,9 +13,14 @@ function loadTypeScriptModule(fileName) {
     },
     fileName,
   }).outputText;
-  return import(
-    'data:text/javascript;base64,' + Buffer.from(compiled, 'utf8').toString('base64')
-  );
+  const withImports = compiled.replace('"./quiz-dom"', () => JSON.stringify(
+    typeScriptModuleUrl(path.join(path.dirname(fileName), 'quiz-dom.ts'))
+  ));
+  return 'data:text/javascript;base64,' + Buffer.from(withImports, 'utf8').toString('base64');
+}
+
+function loadTypeScriptModule(fileName) {
+  return import(typeScriptModuleUrl(fileName));
 }
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -129,6 +134,10 @@ test('counts only learner Check clicks, keeps input logging separate, and resets
     const root = {
       nodeType: 1,
       ownerDocument: document,
+      classList: { contains() { return false; } },
+      getAttribute(name) { return attributes[name] ?? null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
       querySelector(selector) {
         if (selector === '.lia-quiz__control') return control;
         return null;

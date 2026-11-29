@@ -12,6 +12,7 @@ import {
   clearAssignmentDetailSendStatuses,
   configureAssignmentDetailLanguage,
   materializeAssignmentDetailSidecarsForPrint,
+  renderedAssignmentDetails,
   setAssignmentDetailFeedback,
   setAssignmentDetailSendStatus,
 } from './adetails-dom';
@@ -74,6 +75,7 @@ import {
   parseExamConfig,
   renderEvaluationSlide,
   getAutomaticTaskAward,
+  summarizeSlideTasks,
   buildFrozenEvaluationMetadata,
   readFrozenEvaluationMetadata,
   DeclaredSlide,
@@ -106,11 +108,15 @@ import {
   captureNativeDomTaskOutcomeNow,
   configureNativeDomFeedbackRenderer,
   exportNativeDomFallback,
+  getTrackedTaskIndex,
   installNativeDomTracker,
   mergeNativeDomTaskSnapshots,
   restoreNativeDomForSlide,
   type NativeDomFallbackV1,
 } from "./native-dom";
+import {
+  isRenderedQuizSection, readRenderedQuizTasks, type RenderedQuizTask,
+} from "./quiz-dom";
 import { sameOriginRuntimeWindows } from "./runtime-windows";
 import {
   detectDocumentLanguage,
@@ -130,6 +136,8 @@ import {
 
 let declaredSlides: DeclaredSlide[] = [];
 let evalDecl: ReturnType<typeof parseEvaluationDeclarations> = Object.create(null);
+let authoredDeclarations: typeof evalDecl = Object.create(null);
+const renderedDeclarations: typeof evalDecl = Object.create(null);
 let evalOptions: ReturnType<typeof parseEvaluationOptions> = {
   trackF12: false,
   trackTab: false,
@@ -925,6 +933,37 @@ async function fetchCourseMarkdown(): Promise<string | null> {
   }
 }
 
+function captureRenderedEvaluation(
+  hash: string, host: Element, rendered: RenderedQuizTask[],
+): void {
+  const markers = renderedAssignmentDetails(host);
+  const tasks = renderedDeclarations[hash]?.tl.slice() ?? [];
+  for (const entry of rendered) {
+    const marker = markers.get(entry.root);
+    const previous = tasks[entry.taskIndex];
+    tasks[entry.taskIndex] = {
+      be: marker?.pointsValue ?? previous?.be ?? (entry.table === "quiz" ? 1 : 0),
+      tg: marker?.tags ?? previous?.tg ?? [],
+      table: entry.table,
+      nativeIndex: entry.nativeIndex,
+    };
+  }
+  renderedDeclarations[hash] = summarizeSlideTasks(tasks);
+  evalDecl[hash] = renderedDeclarations[hash];
+}
+
+function evaluationTaskIndex(hash: string, root: Element, host: Element): number {
+  const entry = readRenderedQuizTasks(host, hash).find(task => task.root === root);
+  if (!entry) return 0;
+  const index = evalDecl[hash]?.tl.findIndex(task =>
+    task.table === entry.table && task.nativeIndex === entry.nativeIndex
+  ) ?? -1;
+  if (index >= 0) return index + 1;
+  if (evalDecl[hash]?.tl.some(task => task.nativeIndex !== undefined)) return 0;
+  return entry.taskIndex + 1;
+}
+
+
 async function loadCourseDeclarations(): Promise<void> {
   const md = await fetchCourseMarkdown();
   if (!md) return;
@@ -937,7 +976,8 @@ async function loadCourseDeclarations(): Promise<void> {
   examHeadingIndex = parseExamHeadingIndex(md);
   abgabeHash     = parseAbgabeHash(md);
   sectionCount   = parseSectionCount(md);
-  evalDecl       = parseEvaluationDeclarations(md);
+  authoredDeclarations = parseEvaluationDeclarations(md);
+  evalDecl       = { ...authoredDeclarations, ...renderedDeclarations };
   examConfig     = parseExamConfig(md);
   mathpathExplainEnabled = courseUsesMathpathExplain(md);
 }
@@ -1120,34 +1160,59 @@ function installAbgabeRestoreObserver(): void {
 
 let _prevHash = "";
 let nativeDomRestoreGeneration = 0;
+let nativeReviewFrame = 0;
+
+function replayNativeDom(hash: string): void {
+  if (!document.body.classList.contains("lia-course-frozen") || getCurrentHash() !== hash) return;
+  const fallback = activePayload?.nativeDom;
+  const tasks = fallback?.slides?.[hash];
+  const host = getContentHost();
+  if (!tasks?.length || !host) return;
+  const restorable = evalOptions.deferFeedback
+    ? tasks.filter(task => !reviewedSendSolutionKeys.has(makeDeferredSendTaskKey(hash, task.taskIndex)))
+    : tasks;
+  if (!restorable.length) return;
+  restoreNativeDomForSlide({ version: 1, slides: { [hash]: restorable } }, hash, host);
+  nativeReviewObserver?.takeRecords();
+}
+
+function requestNativeDomReplay(): void {
+  if (nativeReviewFrame || !activePayload?.nativeDom?.slides?.[getCurrentHash()]?.length) return;
+  const hash = getCurrentHash();
+  nativeReviewFrame = window.requestAnimationFrame(() => {
+    nativeReviewFrame = 0;
+    replayNativeDom(hash);
+  });
+}
+
+let nativeReviewObserver: MutationObserver | undefined;
+function observeNativeReview(): void {
+  if (!nativeReviewObserver) {
+    nativeReviewObserver = new MutationObserver(records => {
+      const quizSelector = ".lia-quiz,.lia-assignment-details[data-adetails]";
+      if (records.some(record => {
+        const target = record.target instanceof Element ? record.target : record.target.parentElement;
+        return !!target?.closest(quizSelector) || Array.from(record.addedNodes).some(node =>
+          node instanceof Element && (node.matches(quizSelector) || !!node.querySelector(quizSelector))
+        );
+      })) requestNativeDomReplay();
+    });
+    nativeReviewObserver.observe(document.body, {childList: true, subtree: true});
+    window.addEventListener("resize", requestNativeDomReplay);
+  }
+}
 
 function scheduleNativeDomRestore(hash: string): void {
   const generation = ++nativeDomRestoreGeneration;
   if (!document.body.classList.contains("lia-course-frozen")) return;
-
-  const fallback = activePayload?.nativeDom;
-  const frozenTasks = fallback?.slides?.[hash];
-  if (!frozenTasks?.length) return;
-  const restorableTasks = evalOptions.deferFeedback
-    ? frozenTasks.filter(task =>
-        !reviewedSendSolutionKeys.has(makeDeferredSendTaskKey(hash, task.taskIndex))
-      )
-    : frozenTasks;
-  if (!restorableTasks.length) return;
-  const restorableFallback = restorableTasks.length === frozenTasks.length
-    ? fallback
-    : { version: 1 as const, slides: { [hash]: restorableTasks } };
-
-  // LiaScript and imported templates can rebuild their quiz DOM well after a
-  // frozen review renders, both in-place and from a shared link. Mirror the
-  // longer template restore window so a late rerender cannot erase feedback,
-  // visible text, survey or OCR values again.
+  if (!activePayload?.nativeDom) return;
+  observeNativeReview();
+  // Retry the initial mount even when the viewer only changes input properties.
   const delays = [40, 140, 360, 800, 1600, 3200, 6000];
   delays.forEach((delay, index) => {
     window.setTimeout(() => {
       if (generation !== nativeDomRestoreGeneration || getCurrentHash() !== hash) return;
-      const root = getContentHost();
-      if (root) restoreNativeDomForSlide(restorableFallback, hash, root);
+      replayNativeDom(hash);
       if (index === delays.length - 1) {
         refreshAssignmentDetails();
         reapplyContentLock();
@@ -1155,6 +1220,7 @@ function scheduleNativeDomRestore(hash: string): void {
     }, delay);
   });
 }
+
 
 function onHashChange(): void {
   if (!booted) return;
@@ -1222,6 +1288,7 @@ async function bootSharedLinkMode(payload: SnapshotPayload): Promise<void> {
   installFrozenNavigation();
   configureAssignmentDetailAwards({
     getHash: getCurrentHash,
+    getTaskIndex: evaluationTaskIndex,
     getDefaultAward: (hash, taskIndex) =>
       getAutomaticTaskAward(payload, evalDecl, hash, taskIndex),
     onChange: () => {
@@ -1284,8 +1351,9 @@ async function bootLiveMode(): Promise<void> {
   installCoordinateProgressCapture();
   installNativeDomTracker({
     getHash: getCurrentHash,
-    getRoot: getContentHost,
-    getTaskTables: hash => evalDecl[hash]?.tl.map(task => task.table),
+    getRoot: () => !activePayload ? getContentHost() : null,
+    getTaskTables: hash => authoredDeclarations[hash]?.tl.map(task => task.table),
+    onTasks: captureRenderedEvaluation,
   });
 
   wireLiveBar({
@@ -1412,30 +1480,26 @@ function setSendGradingOverlay(visible: boolean): void {
 async function waitForSendQuizRoots(
   hash: string,
   taskIndexes: number[]
-): Promise<{ host: Element; roots: Element[] }> {
+): Promise<{ host: Element }> {
   const started = Date.now();
   while (Date.now() - started < 60_000) {
     refreshDeferredSendMode();
     if (getCurrentHash() === hash) {
       const host = getContentHost();
-      const roots = host ? Array.from(host.querySelectorAll('.lia-quiz')) : [];
       if (host?.isConnected && taskIndexes.every(index => {
-        const root = roots[index];
+        const root = host && currentDeferredSendRoot(host, index);
         const check = root?.querySelector('.lia-quiz__check');
         return !!root?.isConnected && !!check?.isConnected;
       })) {
         restoreNativeDomForSlide(exportNativeDomFallback(), hash, host);
         await waitForSendRender(180);
         const restoredHost = getContentHost();
-        const restoredRoots = restoredHost
-          ? Array.from(restoredHost.querySelectorAll('.lia-quiz'))
-          : [];
         if (restoredHost?.isConnected && taskIndexes.every(index => {
-          const root = restoredRoots[index];
+          const root = restoredHost && currentDeferredSendRoot(restoredHost, index);
           const check = root?.querySelector('.lia-quiz__check');
           return !!root?.isConnected && !!check?.isConnected;
         })) {
-          return { host: restoredHost, roots: restoredRoots };
+          return { host: restoredHost };
         }
       }
     }
@@ -1502,6 +1566,8 @@ function currentDeferredSendRoot(
   taskIndex: number,
   orthographyUid = ''
 ): Element | undefined {
+  const hash = getCurrentHash();
+  if (!isRenderedQuizSection(host, hash)) return undefined;
   const roots = Array.from(host.querySelectorAll('.lia-quiz'));
   if (orthographyUid) {
     const scopedRoot = currentDeferredOrthographyBinding(host, orthographyUid).root;
@@ -1511,7 +1577,11 @@ function currentDeferredSendRoot(
     );
     if (byUid) return byUid;
   }
-  return roots[taskIndex];
+  const declaration = evalDecl[hash]?.tl[taskIndex];
+  if (declaration?.nativeIndex === undefined) return roots[taskIndex];
+  return readRenderedQuizTasks(host, hash).find(task =>
+    task.table === declaration.table && task.nativeIndex === declaration.nativeIndex
+  )?.root;
 }
 
 async function prepareDeferredSendTemplateQuiz(
@@ -1574,7 +1644,7 @@ async function prepareDeferredSendTemplateQuiz(
     fractionWindow.__LIA_FRACTION_QUIZ__.check(fractionUid);
     await waitForSendRender(80);
     host = currentDeferredSendHost(host);
-    root = Array.from(host.querySelectorAll('.lia-quiz'))[taskIndex] ?? root;
+    root = currentDeferredSendRoot(host, taskIndex) ?? root;
   }
 
   let proxy = sendMarkerProxy(root);
@@ -1592,7 +1662,7 @@ async function prepareDeferredSendTemplateQuiz(
   const started = Date.now();
   while (!value && Date.now() - started < 5_000) {
     host = currentDeferredSendHost(host);
-    root = Array.from(host.querySelectorAll('.lia-quiz'))[taskIndex] ?? root;
+    root = currentDeferredSendRoot(host, taskIndex) ?? root;
     const liveProxy = sendMarkerProxy(root)
       ?? (proxy?.isConnected ? proxy : null)
       ?? markerScope?.querySelector('.hlq-proxy')
@@ -1619,7 +1689,7 @@ async function prepareDeferredSendTemplateQuiz(
     // hand the readiness loop a detached shell merely because the old marker
     // scope can still be queried from memory.
     return (scopedRoot?.isConnected ? scopedRoot : undefined)
-      ?? Array.from(host.querySelectorAll('.lia-quiz'))[taskIndex]
+      ?? currentDeferredSendRoot(host, taskIndex)
       ?? root;
   }
   throw new Error(
@@ -1692,6 +1762,7 @@ async function gradeDeferredSendTasks(): Promise<NativeDomFallbackV1 | undefined
           task.table === 'quiz' && task.taskIndex === taskIndex
         );
         const nativeIndex = recordedTask?.nativeIndex
+          ?? evalDecl[hash]?.tl[taskIndex]?.nativeIndex
           ?? (evalDecl[hash]?.tl.slice(0, taskIndex).filter(task => task.table === 'quiz').length
             ?? taskIndex);
         if (recordedTask) {
@@ -1704,8 +1775,7 @@ async function gradeDeferredSendTasks(): Promise<NativeDomFallbackV1 | undefined
         }
 
         const orthography = recordedTask?.orthography;
-        let root = currentDeferredSendRoot(host, taskIndex, orthography?.uid)
-          ?? Array.from(host.querySelectorAll('.lia-quiz'))[taskIndex];
+        let root = currentDeferredSendRoot(host, taskIndex, orthography?.uid);
         if (!root) {
           const remounted = await waitForSendQuizRoots(hash, [taskIndex]);
           host = remounted.host;
@@ -1717,8 +1787,7 @@ async function gradeDeferredSendTasks(): Promise<NativeDomFallbackV1 | undefined
             await waitForSendRender(180);
             host = currentDeferredSendHost(host);
           }
-          root = currentDeferredSendRoot(host, taskIndex, orthography?.uid)
-            ?? Array.from(host.querySelectorAll('.lia-quiz'))[taskIndex];
+          root = currentDeferredSendRoot(host, taskIndex, orthography?.uid);
         }
         if (!root) {
           throw new Error('Send grading could not render ' + hash + ', task ' + (taskIndex + 1) + '.');
@@ -2090,6 +2159,11 @@ async function init(): Promise<void> {
     getHash: getCurrentHash,
     getRuntimeWindows: sameOriginRuntimeWindows,
     getContentHost: getContentHostForDocument,
+    getTaskIndex: (hash, root, host) => {
+      if (activePayload) return evaluationTaskIndex(hash, root, host) - 1;
+      captureNativeDomNow(hash);
+      return getTrackedTaskIndex(hash, root, host);
+    },
     setQuizStatus: (root, host, text) => {
       setAssignmentDetailSendStatus(root, host, text);
     },

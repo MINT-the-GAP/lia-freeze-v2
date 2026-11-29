@@ -219,7 +219,7 @@ function assertEvaluation(result, label) {
     label + ' misses the wrong task tag: ' + normalized);
   assert(normalized.includes('Unbearbeitete Aufgabe'),
     label + ' misses the untouched task tag: ' + normalized);
-  assert(/2 of 6 points achieved\./i.test(normalized),
+  assert(/(?:2 of 6 points achieved|2 von 6 Punkten erreicht)\./i.test(normalized),
     label + ' does not report 2 of 6 points: ' + normalized);
   const expected = {
     '#2::send::0': 2,

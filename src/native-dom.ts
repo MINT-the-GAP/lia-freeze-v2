@@ -1,3 +1,7 @@
+import {
+  QUIZ_SELECTOR, isRenderedQuizSection, quizAddressKey, readRenderedQuizTasks, type RenderedQuizTask,
+} from "./quiz-dom";
+
 // DOM fallback for native LiaScript quizzes.
 //
 // The regular IndexedDB connector remains the primary state source. This
@@ -54,6 +58,7 @@ export interface NativeDomControlState {
 }
 
 export interface NativeDomSelectionState {
+  slot?: number;
   index: number;
   text: string;
   appearance?: string[];
@@ -83,10 +88,12 @@ export interface NativeDomFeedbackState {
 export interface NativeDomTaskState {
   taskIndex: number;
   nativeIndex: number;
+  addressed?: true;
   table: "quiz" | "survey";
   kind: NativeDomKind;
   controls: NativeDomControlState[];
   selection?: NativeDomSelectionState;
+  selections?: NativeDomSelectionState[];
   tiles?: NativeDomTileState[];
   orthography?: NativeDomOrthographyState;
   feedback?: NativeDomFeedbackState;
@@ -107,6 +114,7 @@ export interface NativeDomTrackerOptions {
   getHash(): string;
   getRoot(): Element | null;
   getTaskTables?(hash: string): Array<"quiz" | "survey"> | undefined;
+  onTasks?(hash: string, host: Element, tasks: RenderedQuizTask[]): void;
 }
 
 export interface SyntheticQuizElement {
@@ -161,7 +169,7 @@ export function classifyNativeDomKind(
   return null;
 }
 
-const QUIZ_SELECTOR = ".lia-quiz";
+const NATIVE_TILE_TARGET = ".lia-quiz-drop > div > [role='button']:not([draggable='true'])";
 const IGNORED_SELECTOR = [
   "#lia-freeze-bar",
   ".lia-submit-box",
@@ -215,7 +223,7 @@ function hasHandler(
 
 function isTileTarget(element: Element): boolean {
   if (element.getAttribute("data-kf-seq-dummy") === "1") return false;
-  if (element.matches(".lia-quiz-drop > .lia-quiz__answers > [role='button']")) {
+  if (element.matches(NATIVE_TILE_TARGET)) {
     return true;
   }
   return hasHandler(element, TILE_TARGET_ATTRIBUTES, TILE_TARGET_HANDLER);
@@ -236,7 +244,7 @@ function isTileSource(element: Element): boolean {
 function tileTargets(root: Element): Element[] {
   const interactive = Array.from(root.querySelectorAll(
     "[onclick],[onkeydown],[ondragover],[ondragleave],[ondrop]," +
-    ".lia-quiz-drop > .lia-quiz__answers > [role='button']"
+    NATIVE_TILE_TARGET
   )).filter(isTileTarget);
   const hasResolvedTile = root.matches(".lia-quiz-drop.resolved,.lia-quiz-multi.resolved")
     || !!root.querySelector(".lia-quiz-drop.resolved,.lia-quiz-multi.resolved");
@@ -595,32 +603,34 @@ function readControls(root: Element, extras: Element[] = []): NativeDomControlSt
   return controls;
 }
 
-function readSelection(root: Element): NativeDomSelectionState | undefined {
-  const selected = root.querySelector(".lia-dropdown__selected");
-  if (!selected) return undefined;
-
+function readSelection(selected: Element, slot: number): NativeDomSelectionState | undefined {
+  const dropdown = selected.closest(".lia-dropdown");
+  if (!dropdown) return undefined;
   const text = normalizeSpace(selected.textContent || "");
-  const options = Array.from(root.querySelectorAll(".lia-dropdown__option"));
+  const options = Array.from(dropdown.querySelectorAll(".lia-dropdown__option"));
   const valueHost = Array.from(selected.children).find(child => !child.matches("i"));
   const signature = valueHost?.innerHTML ?? "";
-  let index = text
-    ? options.findIndex(option => normalizeSpace(option.textContent || "") === text)
-    : -1;
+  let index = options.findIndex(option => option.getAttribute("aria-selected") === "true");
+  if (index < 0 && text) {
+    index = options.findIndex(option => normalizeSpace(option.textContent || "") === text);
+  }
   if (index < 0 && signature) {
-    index = options.findIndex(option => {
-      const source = option.firstElementChild ?? option;
-      return source.innerHTML === signature;
-    });
+    index = options.findIndex(option => (option.firstElementChild ?? option).innerHTML === signature);
   }
   if (index < 0) return undefined;
-
-  const dropdown = selected.closest(".lia-dropdown");
   return {
     index,
     text,
-    appearance: dropdown ? statusClasses(dropdown, APPEARANCE_CLASSES) : undefined,
+    ...(slot ? { slot } : {}),
+    appearance: statusClasses(dropdown, APPEARANCE_CLASSES),
   };
 }
+
+function readSelections(root: Element): NativeDomSelectionState[] {
+  return Array.from(root.querySelectorAll(".lia-dropdown__selected"))
+    .map(readSelection).filter((state): state is NativeDomSelectionState => !!state);
+}
+
 
 function taskTouched(
   controls: NativeDomControlState[],
@@ -652,9 +662,9 @@ function readTask(
   root: Element,
   host: Element,
   taskIndex: number,
-  quizIndex: number,
-  surveyIndex: number,
-  tableHint?: "quiz" | "survey"
+  nativeIndex: number,
+  table: "quiz" | "survey",
+  addressed = false
 ): NativeDomTaskState | null {
   const taskScope = findNativeDomTaskScope(root, host);
   const tileRoot = findTileTaskRoot(root, host);
@@ -662,23 +672,23 @@ function readTask(
   const markerRoot = findMarkerTaskRoot(root, host);
   const kind = quizKind(
     root,
-    tableHint,
+    table,
     tileRoot,
     diktatRoot,
     markerRoot,
     taskScope
   );
   if (!kind) return null;
-  const table = kind === "freeText" ? "survey" : "quiz";
   const controls = readControls(
     kind === "diktat" && diktatRoot
       ? diktatRoot
       : kind === "marker" && markerRoot
         ? markerRoot
         : taskScope,
-    table === "quiz" ? nativeInlineInputs(host, quizIndex) : []
+    table === "quiz" ? nativeInlineInputs(host, nativeIndex) : []
   );
-  const selection = kind === "selection" ? readSelection(taskScope) : undefined;
+  const selections = kind === "selection" ? readSelections(taskScope) : [];
+  const selection = selections.find(entry => entry.slot === undefined);
   const tiles = kind === "tile" && tileRoot ? readTiles(tileRoot) : undefined;
   const orthography = kind === "orthography" ? readOrthography(root, host) : undefined;
   const outcome = table === "survey" ? "open" : quizOutcome(root);
@@ -686,15 +696,17 @@ function readTask(
 
   return {
     taskIndex,
-    nativeIndex: table === "survey" ? surveyIndex : quizIndex,
+    nativeIndex,
+    ...(addressed ? { addressed: true as const } : {}),
     table,
     kind,
     controls,
     selection,
+    ...(selections.length > 1 || selections.some(entry => entry.slot !== undefined) ? { selections } : {}),
     tiles,
     orthography,
     feedback: readFeedback(root),
-    touched: taskTouched(controls, selection, tiles, orthography, outcome) ? 1 : 0,
+    touched: taskTouched(controls, selections[0], tiles, orthography, outcome) ? 1 : 0,
     outcome,
     trial,
     submitted: table === "survey" && !root.classList.contains("open") ? 1 : undefined,
@@ -746,6 +758,7 @@ export function mergeNativeDomTaskSnapshots(
       ...task,
       controls: task.controls.length ? task.controls : old.controls,
       selection: task.selection ?? old.selection,
+      selections: task.selections ?? old.selections,
       tiles: task.tiles?.length ? task.tiles : old.tiles,
       orthography: task.orthography ?? old.orthography,
       feedback: mergeFeedback(task.feedback, old.feedback),
@@ -781,58 +794,54 @@ function scheduleCapture(delay: number): void {
   pendingTimers.push(timer);
 }
 
+type TaskPosition = Omit<RenderedQuizTask, "root">;
+const taskPositions = new Map<string, Map<string, TaskPosition>>();
+
+export function getTrackedTaskIndex(hash: string, root: Element, host: Element): number {
+  const current = readRenderedQuizTasks(host, hash).find(task => task.root === root);
+  if (!current) return -1;
+  return taskPositions.get(hash)?.get(quizAddressKey(current.table, current.nativeIndex))
+    ?.taskIndex ?? current.taskIndex;
+}
+
 export function captureNativeDomNow(hash?: string): void {
   const options = trackerOptions;
   if (!options) return;
   const slideHash = hash || options.getHash();
-  const root = options.getRoot();
-  if (!root || !/^#\d+$/.test(slideHash)) return;
+  const host = options.getRoot();
+  if (!host || !/^#\d+$/.test(slideHash)) return;
 
-  const quizRoots = Array.from(root.querySelectorAll(QUIZ_SELECTOR))
-    .filter(element => !element.closest(IGNORED_SELECTOR));
-  const declaredTables = options.getTaskTables?.(slideHash);
-  // Imported templates can temporarily remove/recreate quiz roots. Never let
-  // such an incomplete render shift authored task indexes or erase the last
-  // complete snapshot.
-  if (declaredTables && declaredTables.length !== quizRoots.length) return;
-  const taskTables = declaredTables?.length === quizRoots.length
-    ? declaredTables
-    : undefined;
+  const rendered = readRenderedQuizTasks(host, slideHash, options.getTaskTables?.(slideHash));
+  if (!rendered.length) return;
+  const positions = taskPositions.get(slideHash) ?? new Map<string, TaskPosition>();
   const tasks: NativeDomTaskState[] = [];
-  let quizIndex = 0;
-  let surveyIndex = 0;
-  let hasUnknownQuiz = false;
-
-  quizRoots.forEach((quizRoot, taskIndex) => {
+  const observed: RenderedQuizTask[] = [];
+  for (const entry of rendered) {
+    // In a partial render only LiaScript's own addresses identify an instance
+    // safely. Older viewers without them can still capture a complete slide.
+    if (!entry.addressed && rendered.filter(item => item.table === entry.table).length
+      < [...positions.values()].filter(item => item.table === entry.table).length) continue;
+    const key = quizAddressKey(entry.table, entry.nativeIndex);
+    const taskIndex = positions.get(key)?.taskIndex ?? positions.size;
     const state = readTask(
-      quizRoot,
-      root,
-      taskIndex,
-      quizIndex,
-      surveyIndex,
-      taskTables?.[taskIndex]
+      entry.root, host, taskIndex, entry.nativeIndex, entry.table, entry.addressed
     );
-    if (!state) {
-      hasUnknownQuiz = true;
-      return;
-    }
+    if (!state) continue;
+    const { root, ...position } = entry;
+    positions.set(key, { ...position, taskIndex });
+    observed.push({ ...entry, taskIndex });
     tasks.push(state);
-    if (state.table === "survey") surveyIndex += 1;
-    else quizIndex += 1;
-  });
-
-  tasks.splice(
-    0,
-    tasks.length,
-    ...mergeNativeDomTaskSnapshots(tracked.slides[slideHash] ?? [], tasks)
-  );
-  if (hasUnknownQuiz) {
-    // Keep the last validated snapshot while a template is between mounts.
-    return;
   }
-  if (hasMeaningfulState(tasks)) tracked.slides[slideHash] = tasks;
+  if (!observed.length) return;
+  taskPositions.set(slideHash, positions);
+  options.onTasks?.(slideHash, host, observed);
+
+  const previous = tracked.slides[slideHash] ?? [];
+  const merged = mergeNativeDomTaskSnapshots(previous, tasks);
+  if (hasMeaningfulState(merged)) tracked.slides[slideHash] = merged;
   else delete tracked.slides[slideHash];
 }
+
 
 export function captureNativeDomTaskOutcomeNow(
   hash: string,
@@ -878,8 +887,7 @@ export function captureNativeDomTaskOutcomeNow(
       root,
       host,
       taskIndex,
-      table === 'quiz' ? nativeIndex : 0,
-      table === 'survey' ? nativeIndex : 0,
+      nativeIndex,
       table
     );
     if (!current) return false;
@@ -913,6 +921,7 @@ export function clearNativeDomSlide(hash: string): void {
 export function installNativeDomTracker(options: NativeDomTrackerOptions): () => void {
   trackerOptions = options;
   tracked = { version: 1, slides: {} };
+  taskPositions.clear();
 
   const onInteraction = (event: Event) => {
     const target = event.target;
@@ -959,16 +968,16 @@ export function installNativeDomTracker(options: NativeDomTrackerOptions): () =>
       const target = mutation.target instanceof Element
         ? mutation.target
         : mutation.target.parentElement;
-      if (target?.closest(QUIZ_SELECTOR)) return true;
+      if (target?.closest(QUIZ_SELECTOR + ",.lia-assignment-details[data-adetails]")) return true;
       if (target && tileInteractiveAncestor(target)) return true;
       if (target?.closest(".orthography-wrap[data-ortho-uid]")) return true;
       if (target?.closest(".lia-diktat")) return true;
       return Array.from(mutation.addedNodes).some(node =>
         node instanceof Element && (
-          node.matches(QUIZ_SELECTOR)
+          node.matches(QUIZ_SELECTOR + ",.lia-assignment-details[data-adetails]")
           || node.matches(".orthography-wrap[data-ortho-uid]")
           || node.matches(".lia-diktat")
-          || !!node.querySelector(QUIZ_SELECTOR)
+          || !!node.querySelector(QUIZ_SELECTOR + ",.lia-assignment-details[data-adetails]")
           || !!node.querySelector(".orthography-wrap[data-ortho-uid]")
           || !!node.querySelector(".lia-diktat")
           || isTileTarget(node)
@@ -1038,7 +1047,7 @@ function restoreControls(
 ): void {
   const controls = taskControls(root, extras);
   const syncNativeModel = kind === "single" || kind === "multiple"
-    || kind === "matrix" || kind === "freeText";
+    || kind === "matrix" || kind === "freeText" || kind === "text";
   // Clear a previous radio selection before selecting its replacement. Native
   // radio clicks toggle an already selected option, and assigning checked=true
   // can otherwise silently uncheck the previous DOM control before we sync it.
@@ -1063,7 +1072,10 @@ function restoreControls(
       || element instanceof HTMLSelectElement
     ) {
       const value = state.value ?? "";
-      if (syncNativeModel && element.value !== value
+      const inlineNative = (kind === "selection" || kind === "tile")
+        && element.matches("input.lia-quiz__input[oninput]");
+      if ((syncNativeModel || inlineNative) && !element.matches("[data-lia-math-quiz-native],.lia-math-quiz-native")
+        && element.value !== value
         && (state.type === "text" || state.type === "textarea")) restoreEvent = "input";
       element.value = value;
     }
@@ -1092,8 +1104,9 @@ function restoreControls(
 
 function restoreSelection(root: Element, state?: NativeDomSelectionState): void {
   if (!state) return;
-  const selected = root.querySelector(".lia-dropdown__selected");
-  const options = Array.from(root.querySelectorAll(".lia-dropdown__option"));
+  const selected = root.querySelectorAll(".lia-dropdown__selected")[state.slot ?? 0];
+  const dropdown = selected?.closest(".lia-dropdown");
+  const options = Array.from(dropdown?.querySelectorAll(".lia-dropdown__option") ?? []);
   if (!selected || !options.length) return;
 
   const textMatch = state.text
@@ -1105,11 +1118,12 @@ function restoreSelection(root: Element, state?: NativeDomSelectionState): void 
   const valueHost = Array.from(selected.children).find(child => !child.matches("i"));
   if (option && valueHost) {
     const source = option.firstElementChild ?? option;
-    valueHost.replaceChildren(...Array.from(source.childNodes).map(node => node.cloneNode(true)));
+    if (valueHost.innerHTML !== source.innerHTML) {
+      valueHost.replaceChildren(...Array.from(source.childNodes).map(node => node.cloneNode(true)));
+    }
   } else if (valueHost) {
     valueHost.textContent = state.text;
   }
-  const dropdown = selected.closest(".lia-dropdown");
   if (dropdown) addAppearance(dropdown, state.appearance);
 }
 
@@ -1130,7 +1144,7 @@ function restoreFeedback(
   }
   nativeDomFeedbackRenderer?.(root, contentHost, null);
   APPEARANCE_CLASSES.forEach(name => feedback?.classList.remove(name));
-  feedback.textContent = state.text;
+  if (feedback.textContent !== state.text) feedback.textContent = state.text;
   if (feedback instanceof HTMLElement) feedback.hidden = state.hidden === 1;
   addAppearance(feedback, state.appearance);
 }
@@ -1426,18 +1440,25 @@ export function restoreNativeDomForSlide(
 ): { applied: number; expected: number } {
   const tasks = fallback?.version === 1 ? fallback.slides?.[hash] : undefined;
   if (!Array.isArray(tasks) || !tasks.length) return { applied: 0, expected: 0 };
+  if (!isRenderedQuizSection(root, hash)) return { applied: 0, expected: tasks.length };
 
   const roots = Array.from(root.querySelectorAll(QUIZ_SELECTOR));
+  const addressed = tasks.some(task => task.addressed)
+    ? readRenderedQuizTasks(root, hash) : [];
   const used = new Set<Element>();
   let applied = 0;
 
   tasks.forEach(task => {
-    let quizRoot: Element | undefined = roots[task.taskIndex];
+    let quizRoot: Element | undefined = task.addressed
+      ? addressed.find(item => item.addressed && item.table === task.table
+        && item.nativeIndex === task.nativeIndex)?.root
+      : roots[task.taskIndex];
     if (
       !quizRoot
       || !quizRootMatchesTask(quizRoot, task, root, true)
       || used.has(quizRoot)
     ) {
+      if (task.addressed) return;
       quizRoot = roots.find(candidate =>
         !used.has(candidate) && quizRootMatchesTask(candidate, task, root)
       );
@@ -1456,7 +1477,8 @@ export function restoreNativeDomForSlide(
       task.table === "quiz" ? nativeInlineInputs(root, task.nativeIndex) : [],
       task.kind
     );
-    restoreSelection(taskScope, task.selection);
+    if (task.selections) task.selections.forEach(state => restoreSelection(taskScope, state));
+    else restoreSelection(taskScope, task.selection);
     restoreTiles(quizRoot, root, task.tiles);
     restoreOrthography(quizRoot, root, task.orthography);
     restoreFeedback(quizRoot, root, task.feedback);

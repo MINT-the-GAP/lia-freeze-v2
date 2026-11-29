@@ -1,3 +1,5 @@
+import { isRenderedSurvey, renderedQuizRoots } from "./quiz-dom";
+
 // Deferred quiz checking for @Auswertung(...;Send).
 //
 // In collect mode LiaScript's native check/resolve actions are intercepted while
@@ -26,6 +28,7 @@ export interface DeferredSendContext {
   getHash(): string;
   getRuntimeWindows(): Window[];
   getContentHost(targetDocument: Document): Element | null;
+  getTaskIndex?(hash: string, root: Element, host: Element): number;
   setQuizStatus?(root: Element, contentHost: Element, text: string): void;
   formatLoggedStatus?(checkCount: number): string;
   formatCheckButtonLabel?(): string;
@@ -85,9 +88,8 @@ function taskForQuizRoot(root: Element): DeferredSendTask | null {
   const targetDocument = root.ownerDocument;
   const host = context.getContentHost(targetDocument);
   if (!host || !host.contains(root)) return null;
-  const roots = Array.from(host.querySelectorAll(".lia-quiz"));
-  const taskIndex = roots.indexOf(root);
   const hash = normalizeHash(context.getHash());
+  const taskIndex = context.getTaskIndex?.(hash, root, host) ?? renderedQuizRoots(host).indexOf(root);
   return hash && taskIndex >= 0 ? { hash, taskIndex } : null;
 }
 
@@ -124,7 +126,9 @@ function scheduleStatusDismissal(
     let currentHost: Element | null = null;
     try { currentHost = configuredContext.getContentHost(root.ownerDocument); } catch { /* noop */ }
     if (!currentHost || normalizeHash(configuredContext.getHash()) !== task.hash) return;
-    const currentRoot = currentHost.querySelectorAll(".lia-quiz")[task.taskIndex];
+    const currentRoot = renderedQuizRoots(currentHost).find(candidate =>
+      taskForQuizRoot(candidate)?.taskIndex === task.taskIndex
+    );
     if (currentRoot && currentRoot !== root) {
       configuredContext.setQuizStatus?.(currentRoot, currentHost, "");
     }
@@ -207,7 +211,10 @@ function handleCollectClick(event: Event): void {
   const check = target.closest(".lia-quiz__check");
   if (check) {
     const root = check.closest(".lia-quiz");
-    if (root) logQuizRoot(root, true, true);
+    if (root) {
+      logQuizRoot(root, true, true);
+      if (isRenderedSurvey(root)) return;
+    }
     blockDeferredAction(event);
     return;
   }
@@ -257,7 +264,8 @@ body.lia-send-review .hlq-proxy [data-hlq-act="solve"]:not(:disabled) {
 function syncCheckButtonLabels(targetDocument: Document): void {
   const collectLabel = context?.formatCheckButtonLabel?.().trim() ?? "";
   targetDocument.querySelectorAll<HTMLElement>(".lia-quiz__check").forEach(button => {
-    if (phase === "collect" && collectLabel) {
+    const root = button.closest(".lia-quiz");
+    if (phase === "collect" && collectLabel && (!root || !isRenderedSurvey(root))) {
       if (!originalCheckButtonLabels.has(button)) {
         originalCheckButtonLabels.set(button, button.textContent ?? "");
       }
